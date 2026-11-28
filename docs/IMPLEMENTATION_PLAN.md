@@ -29,7 +29,7 @@ Core owns identities, scopes and durable events. Sentinel owns RCON policies, al
 
 1. Review admin/backup tools for reusable tested components.
 2. Define allowlisted commands; begin read-only RCON only after its protocol and target server are verified.
-3. Implement health/crash detection without auto-restart.
+3. **Implement health/crash detection without auto-restart — split.** Health classification, the Core heartbeat adapter, the read-only `/servers` poller and the opt-in monitor lifecycle are implemented and covered by mocked-fetch and injected-timer tests. Crash detection, alert persistence and restart coordination remain pending.
 4. Add scoped admin/mod bridge and audited commands.
 5. Add event alerts after native hooks are verified.
 6. Consider restart automation only after recovery tests and explicit operational approval.
@@ -49,18 +49,34 @@ This milestone consumes the shared mock event contract. It does not establish th
 - Defaults to a 90-second warning threshold and a 5-minute offline threshold; both are configurable.
 - Validates scoped identifiers, strict timezone-qualified timestamps, state and non-negative player counts.
 - Preserves an unavailable player count as null.
-- Emits immutable metadata only; no polling, persistence, RCON, restart or notification behavior is implemented.
+- Emits immutable metadata only. Classification itself performs no polling; the separate read-only Core poller and monitor lifecycle documented below supply the samples. None of these components persist health, invoke RCON, restart servers or send notifications.
 
 ### Implemented Core heartbeat contract adapter
 
 - Maps the Core `GET /servers` response fields (`id`, `gameKey`, `online`, `playerCount`, `lastHeartbeat`) into Sentinel's schema-v1 health sample.
 - Preserves Core's five-minute stale-heartbeat projection: a stale `online: false` row remains age-classifiable instead of being treated as a fresh stopped signal.
 - Requires explicit cluster/grid/server scope because the current Core listing omits cluster ID and provider grid ID.
-- Uses deterministic fake response fixtures and has no network client or production endpoint access.
+- Uses deterministic fake response fixtures and performs no network access itself; the read-only poller below owns the HTTPS client and the production endpoint configuration.
 
 This is contract-level integration only. A one-shot HTTPS client for the public Core `GET /servers` endpoint is now implemented with bounded timeout, strict origin validation, no redirects, no retries and explicit scope mapping. It has mocked-fetch tests only; no live endpoint was contacted. Native ATLAS callbacks, live server compatibility and player-count telemetry remain unverified.
 
-### Implemented read-only Core poller\n\n- Added a one-shot HTTPS GET client for Core's public `/servers` listing.\n- Enforces HTTPS origin-only configuration, a bounded timeout, JSON response validation, a 1,000-record ceiling, no-store caching and disabled redirects.\n- Requires an explicit scope resolver because the public response does not expose stable cluster/grid IDs.\n- Filters non-ATLAS records and maps ATLAS rows through the existing tested heartbeat adapter.\n- Does not retry, persist, authenticate, notify, invoke RCON or modify game state.\n- Added mocked-fetch contract tests; no live Core endpoint was contacted.\n\n## Technical gates and risks
+### Implemented read-only Core poller
+
+- Added a one-shot HTTPS GET client for Core's public `/servers` listing.
+- Enforces HTTPS origin-only configuration, a bounded timeout, JSON response validation, a 1,000-record ceiling, no-store caching and disabled redirects.
+- Requires an explicit scope resolver because the public response does not expose stable cluster/grid IDs.
+- Filters non-ATLAS records and maps ATLAS rows through the existing tested heartbeat adapter.
+- Does not retry, persist, authenticate, notify, invoke RCON or modify game state.
+- Added mocked-fetch contract tests; no live Core endpoint was contacted.
+
+### Implemented Core event consumer
+
+- Adds `src/core-event-consumer.js`, an explicitly invoked client that claims only the five event types covered by Sentinel's default alert rules, using Core's exact-match event-type filter.
+- Validates server scope, event IDs and lease tokens before handing an event to the existing metadata-only classifier; it requires a caller-supplied scope resolver because legacy events can omit provider grid IDs.
+- Keeps claim and acknowledgement separate: the caller owns durable alert handling and acknowledges only after its own writes succeed.
+- Does not start a scheduler, persist alerts, send notifications, connect to Discord, invoke RCON or mutate game state.
+
+## Technical gates and risks
 
 - No arbitrary shell passthrough or command injection.
 - Auto-restart disabled by default and not implemented.
